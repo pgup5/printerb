@@ -2,9 +2,6 @@
 
 from PIL import Image, ImageDraw
 
-from .collection_label import _wrap
-
-
 def render_text_label(text, *, size, margins, font_loader):
     text = str(text or "").replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ").strip()
     if not text:
@@ -13,11 +10,10 @@ def render_text_label(text, *, size, margins, font_loader):
     width, height = size[0] - left - right, size[1] - top - bottom
     image = Image.new("1", size, 1)
     draw = ImageDraw.Draw(image)
+    # Preserve the user's line breaks; reduce the font before splitting words.
+    lines = text.split("\n")
     for font_size in range(2 * max(width, height), 0, -1):
         font = font_loader(font_size)
-        lines = _wrap(draw, text, font, width)
-        if lines is None:
-            continue
         boxes = [draw.textbbox((0, 0), line or "Ag", font=font) for line in lines]
         gap = max(2, font_size // 10)
         total = sum(box[3] - box[1] for box in boxes) + gap * (len(lines) - 1)

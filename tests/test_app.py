@@ -6,6 +6,34 @@ from printerb_core import b1_label_printer as b1
 
 
 class StandaloneTests(unittest.TestCase):
+    def test_preview_updates_after_edits_and_clears_invalid_content(self):
+        with patch.object(b1, "available_serial_ports", return_value=[]):
+            app = PrinterApp()
+        app.withdraw()
+        try:
+            def settle():
+                app.after(250, app.quit)
+                app.mainloop()
+
+            with patch("main.messagebox.showerror") as error:
+                app.text.insert("1.0", "測試文字")
+                settle()
+                self.assertIsNotNone(app.rendered_label)
+                previous = app.rendered_label.tobytes()
+                app.text.insert("end", "更新")
+                settle()
+                self.assertNotEqual(app.rendered_label.tobytes(), previous)
+                app.kind.set(LABELS[3])
+                app.fields["carrier"].set("/ABC1234")
+                settle()
+                self.assertIsNotNone(app.rendered_label)
+                app.fields["carrier"].set("bad")
+                settle()
+                self.assertIsNone(app.rendered_label)
+                error.assert_not_called()
+        finally:
+            app.destroy()
+
     def test_print_and_diagnostics_without_child_windows(self):
         with patch.object(b1, "available_serial_ports", return_value=[]):
             app = PrinterApp()

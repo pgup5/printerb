@@ -95,9 +95,19 @@ class PrinterApp(tk.Tk):
         self.text_font_family = tk.StringVar(value="黑體")
         self.scale_caption = tk.StringVar(value="列印內容大小：100%")
         self.rendered_label = None
+        self.preview_after_id = None
         self.status = tk.StringVar(value="就緒 · 50 × 30 mm · USB")
         self.fields = {key: tk.StringVar() for key, _ in FIELDS}
         self._build()
+        self.update_idletasks()
+        height = min(height, self.workspace_content.winfo_reqheight()
+                     + self.winfo_height() - self.workspace_viewport.winfo_height())
+        self.geometry(f"{width}x{max(560, height)}")
+        for variable in (self.kind, self.text_font_family, *self.fields.values()):
+            variable.trace_add("write", self.schedule_preview)
+        self.text.bind("<<Modified>>", self.text_modified)
+        self.text.edit_modified(False)
+        self.schedule_preview()
         self.refresh_ports()
         self.after(100, self.poll)
 
@@ -142,6 +152,7 @@ class PrinterApp(tk.Tk):
         workspace = ttk.Frame(self)
         workspace.pack(fill="both", expand=True, padx=16)
         viewport = tk.Canvas(workspace, background=background, highlightthickness=0)
+        self.workspace_viewport = viewport
         scrollbar = ttk.Scrollbar(workspace, orient="vertical", command=viewport.yview)
         def update_workspace_scrollbar(first, last):
             scrollbar.set(first, last)
@@ -153,6 +164,7 @@ class PrinterApp(tk.Tk):
         viewport.configure(yscrollcommand=update_workspace_scrollbar)
         viewport.pack(side="left", fill="both", expand=True)
         content = ttk.Frame(viewport)
+        self.workspace_content = content
         window = viewport.create_window(0, 0, window=content, anchor="nw")
         content.bind("<Configure>", lambda event: viewport.configure(scrollregion=viewport.bbox("all")))
         viewport.bind("<Configure>", lambda event: viewport.itemconfigure(window, width=event.width))
@@ -251,7 +263,7 @@ class PrinterApp(tk.Tk):
                        command=lambda step=degrees: self.rotate_content(step)).pack(fill="both", expand=True)
         buttons = ttk.Frame(right, style="Card.TFrame")
         buttons.pack(fill="x")
-        for index, (label, command) in enumerate((("預覽", self.show_preview), ("儲存 PNG", self.save_png), ("列印一張", self.print_label))):
+        for index, (label, command) in enumerate((("預覽", self.show_preview), ("儲存 PNG", self.save_png), ("列印一張", self.print_label), ("重罝", self.reset_values))):
             buttons.columnconfigure(0, weight=1)
             ttk.Button(buttons, text=label, command=command,
                        style="Accent.TButton" if index == 2 else "TButton").grid(
@@ -297,15 +309,46 @@ class PrinterApp(tk.Tk):
         self.preview.configure(scrollregion=(0, 0, width, height))
 
     def update_inputs(self):
-        self.rendered_label = None
         self.text_label.configure(text="自訂文字（可換行）")
         self.text.configure(state="normal")
+        self.schedule_preview()
+
+    def reset_values(self):
+        self.kind.set(LABELS[6])
+        self.port.set("自動偵測")
+        self.density.set(3)
+        self.content_scale.set(100)
+        self.content_rotation.set("0°")
+        self.text_font_family.set("黑體")
+        self.scale_caption.set("列印內容大小：100%")
+        for variable in self.fields.values():
+            variable.set("")
+        self.text.delete("1.0", "end")
+        self.diagnostic_output.configure(state="normal")
+        self.diagnostic_output.delete("1.0", "end")
+        self.diagnostic_output.configure(state="disabled")
+        self.update_inputs()
+        if not self.busy:
+            self.status.set("就緒 · 50 × 30 mm · USB")
+
+    def preview_message(self, message):
+        self.rendered_label = None
         self.preview.delete("all")
         self.preview.create_text(self.preview.winfo_width() / 2, self.preview.winfo_height() / 2,
-                                 text="按「預覽」查看目前資料", fill="#66758a",
-                                 font=self.body_font, tags="content")
+                                 text=message, fill="#66758a", width=350,
+                                 font=self.small_font, tags="content")
         self.layout_preview()
         self.preview.xview_moveto(0)
+
+    def schedule_preview(self, *args):
+        if self.preview_after_id is not None:
+            self.after_cancel(self.preview_after_id)
+        self.preview_after_id = self.after(150, lambda: self.show_preview(automatic=True))
+
+    def text_modified(self, event=None):
+        if self.text.edit_modified():
+            self.text.edit_modified(False)
+            self.schedule_preview()
 
     def refresh_ports(self):
         try:
@@ -317,8 +360,7 @@ class PrinterApp(tk.Tk):
             messagebox.showerror("連接埠", str(exc), parent=self)
 
     def update_text_font(self, event=None):
-        if self.kind.get() == LABELS[6] and self.text.get("1.0", "end-1c").strip():
-            self.show_preview()
+        self.schedule_preview()
 
     def update_content_scale(self, value):
         percent = round(float(value))
@@ -335,8 +377,7 @@ class PrinterApp(tk.Tk):
         self.update_transformed_preview()
 
     def update_transformed_preview(self):
-        if self.rendered_label is not None:
-            self.display_label(self.transformed_label())
+        self.show_preview(automatic=True)
 
     def display_label(self, image):
         self.preview_image = ImageTk.PhotoImage(image.convert("RGB"))
@@ -345,16 +386,22 @@ class PrinterApp(tk.Tk):
                                   image=self.preview_image, tags="content")
         self.layout_preview()
 
-    def show_preview(self):
+    def show_preview(self, automatic=False):
+        if self.preview_after_id is not None:
+            self.after_cancel(self.preview_after_id)
+            self.preview_after_id = None
         try:
             image = render_label(self.kind.get(), {key: var.get().strip() for key, var in self.fields.items()}, self.text.get("1.0", "end-1c"), self.text_font_family.get())
             self.rendered_label = image
             image = self.transformed_label()
             self.display_label(image)
-            self.status.set("預覽已更新 · 384 × 240 pixels")
+            if not automatic:
+                self.status.set("預覽已更新 · 384 × 240 pixels")
             return image
         except Exception as exc:
-            messagebox.showerror("標籤內容", str(exc), parent=self)
+            self.preview_message(str(exc))
+            if not automatic:
+                messagebox.showerror("標籤內容", str(exc), parent=self)
             return None
 
     def save_png(self):
